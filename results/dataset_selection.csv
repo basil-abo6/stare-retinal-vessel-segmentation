@@ -1,0 +1,13 @@
+image_id,stare_code,diagnosis,group
+im0081,0,Normal,Healthy
+im0162,0,Normal,Healthy
+im0163,0,Normal,Healthy
+im0235,0,Normal,Healthy
+im0240,0,Normal,Healthy
+im0255,0,Normal,Healthy
+im0001,7,Background Diabetic Retinopathy,Pathological
+im0002,13 9,Choroidal Neovascularization & Arteriosclerotic Retinopathy,Pathological
+im0003,14,Large Drusen & Geographic Atrophy (RPE),Pathological
+im0005,3 5,Central Retinal Artery & Vein Occlusion,Pathological
+im0044,14,Retinitis (Chorioretinal Lesion),Pathological
+im0139,7,Background Diabetic Retinopathy,Pathological

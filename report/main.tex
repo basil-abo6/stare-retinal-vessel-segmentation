@@ -1,0 +1,524 @@
+% Overleaf compile note: Upload main.tex, refs.bib, and the figures/ folder
+% (either keep figures/ alongside main.tex or in ../figures/). Compiler: pdfLaTeX.
+\documentclass[conference]{IEEEtran}
+
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{balance}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{figs/}}
+\renewcommand{\arraystretch}{0.98}
+\setlength{\textfloatsep}{6pt plus 2pt minus 2pt}
+\setlength{\floatsep}{6pt plus 2pt minus 2pt}
+\setlength{\dbltextfloatsep}{6pt plus 2pt minus 2pt}
+\setlength{\dblfloatsep}{6pt plus 2pt minus 2pt}
+\setlength{\abovecaptionskip}{3pt}
+\setlength{\belowcaptionskip}{2pt}
+\renewcommand{\dbltopfraction}{0.82}
+\renewcommand{\topfraction}{0.85}
+\renewcommand{\textfraction}{0.10}
+\renewcommand{\dblfloatpagefraction}{0.75}
+
+
+\begin{document}
+
+\title{Classical Image Processing Pipeline for Retinal Blood Vessel Segmentation in Color Fundus Photographs}
+
+\author{
+\IEEEauthorblockN{Basil Hassan Ahmed, Hassan Hashim Bayomi, and Mohamed Sharif Ahmed}
+\IEEEauthorblockA{Department of Medical Image Processing / Biomedical Engineering\\
+Course Project Report --- STARE Retinal Vessel Segmentation}
+}
+
+\maketitle
+
+\begin{abstract}
+Automated segmentation of the retinal vasculature from color fundus photographs provides essential morphological biomarkers for diabetic retinopathy, hypertensive retinopathy, and retinal vascular occlusions. This study designs, implements, and quantitatively evaluates an end-to-end classical image processing pipeline---without deep learning---on 12 representative color fundus images (6 healthy and 6 pathological) from the STARE dataset. First, an automated Field-of-View (FOV) masking and boundary extrapolation procedure eliminates circular aperture edge artifacts, and all evaluations are conducted strictly inside the eroded FOV. Second, quantitative spectral analysis across RGB, HSV, and CIE $L^*a^*b^*$ confirms that the green channel maximizes vessel-to-background contrast-to-noise ratio ($\text{CNR} = 0.975 \pm 0.279$) and Fisher discriminant ratio ($\text{FDR} = 0.511 \pm 0.275$). Third, $3\times 3$ median denoising followed by FOV-padded large-median ($55\times 55$) illumination subtraction reduces background non-uniformity from $\sigma_{\text{bg}} = 24.81$ to $6.73$ and increases raw single-channel AUC from $0.761$ to $0.947$. Fourth, we implement Global Histogram Equalization (GHE) and Histogram Specification from scratch in NumPy (achieving exact agreement with OpenCV and scikit-image) and optimize Contrast Limited Adaptive Histogram Equalization (CLAHE) via a parameter sweep ($\text{clipLimit}=2.0$, $4\times 4$ grid). Five spatial vessel detectors are compared: Chaudhuri matched filtering ($\text{AUC}=0.9441$), multi-scale 2-D Gabor filtering ($\text{AUC}=0.9579$), Frangi Hessian vesselness ($\text{AUC}=0.9269$), Sobel gradient edges ($\text{AUC}=0.7446$), and a Multi-Scale Line Detector ($\text{MSLD}$, $\text{AUC}=0.9596$). Paired with Triangle thresholding and morphological connected-component and compact-blob cleaning, the final MSLD pipeline achieves $\text{Sensitivity}=0.797 \pm 0.099$, $\text{Specificity}=0.959 \pm 0.014$, $\text{Accuracy}=0.941 \pm 0.015$, and $\text{Dice}=0.742 \pm 0.073$ against primary observer \texttt{ah}, closely tracking human inter-observer agreement ($\text{Dice}=0.738 \pm 0.038$ for \texttt{vk} vs.\ \texttt{ah}). Detailed failure analysis reveals inter-lesion crevice false positives in choroidal neovascularization, drusen clusters, and hard exudates, as well as thick-trunk attenuation when vessel width exceeds the detector window.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Retinal vessel segmentation, STARE dataset, green channel, CLAHE, histogram matching, matched filter, Gabor filter, Frangi vesselness, multi-scale line detector, ROC-AUC.
+\end{IEEEkeywords}
+
+\section{Introduction}
+Changes in retinal blood vessel caliber, tortuosity, branching angle, and arteriovenous ratio are early diagnostic indicators of systemic and ocular pathologies including diabetic retinopathy, arteriosclerosis, hypertension, and retinal vascular occlusion \cite{Hoover2000Locating,fraz2012blood}. Manual delineation of the retinal vascular tree by clinical experts is labor-intensive, time-consuming, and subject to substantial inter-observer variability on fine capillaries \cite{Hoover2000Locating}. Consequently, automated retinal vessel segmentation remains a foundational problem in computer-assisted ophthalmic diagnosis.
+
+While convolutional neural networks have achieved high benchmark scores on large annotated corpora, classical spatial filtering and morphological pipelines remain attractive in medical image analysis because they require zero training labels, offer transparent mathematical interpretability, and generalize reliably across scanners when illumination and contrast are properly normalized \cite{Chaudhuri1989Detection,soares2006retinal,Nguyen2013Effective}. However, classical pipelines face three persistent challenges in pathological retinas: (i) severe non-uniform illumination and scanner rim gradients near the circular Field-of-View (FOV) aperture, (ii) non-vessel bright and dark pathologies such as hard exudates, drusen, and hemorrhages that induce spurious filter responses, and (iii) wide variations in vessel diameter ranging from $1\text{--}2$~px terminal capillaries to $>15$~px optic-disc arcades exhibiting central light reflexes \cite{fraz2012blood}.
+
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.46\textwidth]{fig1_colorspaces}
+\caption{Color space decomposition of STARE image \texttt{im0081}: RGB, HSV, and CIE $L^*$ channels. The green channel ($G$) provides the clearest vascular contrast against retinal background, whereas $R$ is washed out and $B$ is dark and noisy.}
+\label{fig:colorspaces}
+\end{figure*}
+
+In this project, we systematically design and evaluate a complete classical image processing pipeline on the Structured Analysis of the Retina (STARE) dataset \cite{Hoover2000Locating}. Specifically, we present: (1) automated eroded FOV masking with Euclidean boundary extrapolation; (2) 9-channel spectral analysis across RGB, HSV, and CIE $L^*a^*b^*$; (3) denoising (Gaussian, median, bilateral) and FOV-aware shade correction; (4) from-scratch NumPy GHE and Histogram Matching alongside a CLAHE grid sweep; (5) comparison of five spatial detectors---Chaudhuri Matched Filter \cite{Chaudhuri1989Detection}, Multi-Scale Gabor Bank \cite{soares2006retinal}, Frangi Vesselness \cite{Frangi1998Multiscale}, Sobel/Canny Edges, and Nguyen Multi-Scale Line Detector (MSLD) \cite{Nguyen2013Effective}---with four thresholding rules and morphological cleaning; and (6) full inside-FOV validation, healthy vs.\ pathological stratification, ablations, inter-observer benchmarking against \texttt{vk}, and error-map failure diagnosis.
+
+
+
+\section{Dataset and Automated FOV Masking}
+\subsection{STARE Cohort Selection}
+We evaluate our pipeline on the STARE vessel probing dataset \cite{Hoover2000Locating}, which provides 20 digitized $605\times 700$ RGB fundus images captured using a TopCon TRV-50 fundus camera at $35^\circ$ field of view, together with two independent manual pixel-level ground-truth segmentations: Adam Hoover (\texttt{ah}, primary ground truth) and Valentina Kouznetsova (\texttt{vk}, secondary observer for inter-observer benchmarking). Diagnostic labels were obtained from the official STARE clinical diagnosis registry (\texttt{all-mg-codes.txt}).
+
+To ensure unambiguous disease stratification while exceeding the minimum 10-image requirement, we selected 12 images consisting of 6 healthy retinas (code \texttt{0: Normal}) and 6 pathological retinas spanning five distinct clinical conditions (Table~\ref{tab:dataset}). Image \texttt{im0077} was intentionally excluded because the official STARE registry records a conflicting annotation (\texttt{0 10 Normal AND Hypertensive Retinopathy [V: How could it be?]}).
+
+\begin{table}[t]
+\centering
+\caption{Selected STARE Dataset Cohort ($n=12$: 6 Healthy, 6 Pathological)}
+\label{tab:dataset}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lllp{3.4cm}}
+\toprule
+\textbf{Image} & \textbf{Code} & \textbf{Group} & \textbf{Clinical Diagnosis (STARE)} \\
+\midrule
+\texttt{im0081} & 0    & Healthy      & Normal \\
+\texttt{im0162} & 0    & Healthy      & Normal \\
+\texttt{im0163} & 0    & Healthy      & Normal \\
+\texttt{im0235} & 0    & Healthy      & Normal \\
+\texttt{im0240} & 0    & Healthy      & Normal \\
+\texttt{im0255} & 0    & Healthy      & Normal \\
+\midrule
+\texttt{im0001} & 7    & Pathological & Background Diabetic Retinopathy (BDR) \\
+\texttt{im0002} & 13 9 & Pathological & Choroidal Neovascularization \& Arteriosclerotic Retinopathy \\
+\texttt{im0003} & 14   & Pathological & Large Drusen \& Geographic Atrophy (RPE) \\
+\texttt{im0005} & 3 5  & Pathological & Central Retinal Artery \& Vein Occlusion \\
+\texttt{im0044} & 14   & Pathological & Retinitis (Chorioretinal Lesion) \\
+\texttt{im0139} & 7    & Pathological & Background Diabetic Retinopathy (BDR) \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\subsection{Automated FOV Mask Generation}
+Unlike the DRIVE dataset, STARE does not provide precomputed binary FOV masks, and its dark outer margins contain non-zero scanner noise (mean grayscale intensities $6\text{--}14$, with corner streaks reaching $35\text{--}42$). Each FOV mask $M_{\text{fov}}$ is generated automatically by: (1) $7\times 7$ Gaussian smoothing of grayscale intensity; (2) bounded thresholding at $\tau_{\text{fov}} = \max(38,\, 0.48\,\tau_{\text{Otsu}})$; (3) $19\times 19$ elliptical morphological opening followed by largest 8-connected component retention to break thin scanner-border bridges; (4) $25\times 25$ elliptical closing and hole filling; and (5) $13\times 13$ elliptical erosion ($r=6$~px) to exclude the sharp aperture transition.
+Across all 12 images, $M_{\text{fov}}$ covers approximately $69.8\%\text{--}76.8\%$ of the image frame and preserves $95.6\%\text{--}99.2\%$ of the ground-truth vessel pixels. Crucially, \textbf{all contrast, noise, ROC-AUC, and pixel-level segmentation metrics in this paper are computed exclusively over $\{x,y : M_{\text{fov}}(x,y)=1\}$}.
+
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.42\textwidth]{fig2_denoising_illumination}
+\caption{Denoising, background illumination estimation, and FOV border artifact prevention on dim retina \texttt{im0240}. Naive background blurring leaks the black border inward into a bright perimeter ring (top right), whereas normalized Gaussian and padded $55\times 55$ median subtraction completely eliminate rim halos.}
+\label{fig:illum}
+\end{figure*}
+
+\section{Methodology}
+\subsection{Color Space and Spectral Channel Selection}
+Each RGB image was decomposed into $R, G, B$, HSV ($H, S, V$), and CIE $L^*a^*b^*$ ($L^*, a^*, b^*$). Using ground-truth vessel masks $G_{\text{ah}}$ inside $M_{\text{fov}}$, we evaluate each channel $C$ by Weber contrast, Contrast-to-Noise Ratio (CNR), Fisher Discriminant Ratio (FDR), background Signal-to-Noise Ratio ($\text{SNR}_{\text{bg}}$), and raw single-channel ROC AUC via (\ref{eq:cnr})--(\ref{eq:fdr}):
+\begin{align}
+\text{Weber} &= \frac{|\mu_b - \mu_v|}{|\mu_b| + \varepsilon}, \qquad
+\text{CNR} = \frac{|\mu_b - \mu_v|}{\sqrt{\tfrac{1}{2}(\sigma_b^2 + \sigma_v^2)}}, \label{eq:cnr} \\
+\text{FDR} &= \frac{(\mu_b - \mu_v)^2}{\sigma_b^2 + \sigma_v^2}, \qquad
+\text{SNR}_{\text{bg}} = \frac{\mu_b}{\sigma_b}, \label{eq:fdr}
+\end{align}
+where $(\mu_v,\sigma_v)$ and $(\mu_b,\sigma_b)$ denote the mean and standard deviation over vessel pixels ($M_{\text{fov}} \cap G_{\text{ah}}$) and background pixels ($M_{\text{fov}} \setminus G_{\text{ah}}$), respectively. Physically, oxyhemoglobin and deoxyhemoglobin exhibit strong optical absorption in the green spectral band ($540\text{--}580$~nm), causing blood vessels to appear dark against moderately reflective retinal pigment epithelium, whereas red light penetrates deeply with low vessel contrast and blue light suffers severe macular absorption and sensor noise \cite{gonzalez2018digital}.
+
+
+
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.46\textwidth]{fig3_clahe_sweep}
+\caption{CLAHE hyperparameter tuning across all 12 STARE images inside the FOV. Excessively high clip limits over-amplify background noise (right), lowering downstream vesselness AUC beyond $\text{clipLimit}=2.0$ (left).}
+\label{fig:clahe_sweep}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.40\textwidth]{fig3b_histogram_comparison}
+\caption{Histogram processing comparison on dim image \texttt{im0240} (top: processed FOV images; middle: normalized PDFs; bottom: empirical CDFs). GHE introduces harsh quantization gaps and background noise amplification, whereas CLAHE yields a smooth unimodal PDF and Histogram Matching aligns cleanly to the reference \texttt{im0163} CDF.}
+\label{fig:hist_comp}
+\end{figure*}
+
+\subsection{Denoising, Illumination Correction, and FOV Border Handling}
+To suppress acquisition grain without blurring $1\text{--}3$~px vessels, we compare $5\times 5$ Gaussian smoothing ($\sigma=1.0$), $3\times 3$ median filtering, and bilateral filtering ($d=5$, $\sigma_c=15$, $\sigma_s=2.0$). Noise reduction is assessed on real images via Immerk{\ae}r's high-frequency $3\times 3$ Laplacian noise estimator (\ref{eq:immerkaer}) \cite{Immerkjaer1996Fast}:
+\begin{equation}
+\hat{\sigma}_n = \sqrt{\frac{\pi}{2}} \cdot \frac{1}{6\,|M_{\text{bg}}|} \sum_{(x,y)\in M_{\text{bg}}} \left| (I * H_{\text{Lap}})(x,y) \right|,
+\label{eq:immerkaer}
+\end{equation}
+where $H_{\text{Lap}} = \left[\begin{smallmatrix}1&-2&1\\-2&4&-2\\1&-2&1\end{smallmatrix}\right]$ and $M_{\text{bg}}$ is the eroded non-vessel background inside $M_{\text{fov}}$, alongside a synthetic benchmark corrupting the green channel inside $M_{\text{fov}}$ with Gaussian ($\sigma=8$) plus $0.5\%$ salt-and-pepper noise to measure PSNR and SSIM.
+
+Fundus photographs exhibit strong low-frequency vignetting and optic-disc brightness gradients. Crucially, applying a large spatial kernel directly across the sharp drop to zero outside $M_{\text{fov}}$ leaks dark border values inward, creating severe rim halos. We prevent this via two mechanisms: (i) \textbf{normalized convolution} for Gaussian background estimation,
+\begin{equation}
+B_{\text{norm}}(x,y) = \frac{(G_{\sigma_b} * (I \cdot M_{\text{fov}}))(x,y)}{(G_{\sigma_b} * M_{\text{fov}})(x,y) + \varepsilon}, \quad \sigma_b=30,
+\end{equation}
+and (ii) \textbf{Euclidean boundary extrapolation} \cite{soares2006retinal}, which maps each exterior pixel $(x,y)\notin M_{\text{fov}}$ to its nearest FOV boundary intensity via the Euclidean distance transform followed by exterior-only Gaussian smoothing. We compare normalized Gaussian subtraction/division, FOV-padded large-median subtraction ($55\times 55$), and morphological closing ($31\times 31$ ellipse). The chosen shade-corrected green image is
+\begin{equation}
+I_{\text{corr}}(x,y) = \operatorname{clip}\!\left(I_{\text{med3}}(x,y) - B_{\text{med55}}(x,y) + \bar{I}_{\text{fov}},\, 0,\, 255\right),
+\end{equation}
+which flattens smooth illumination gradients while preserving narrow dark vessels and maintaining each image's global intensity scale for fair comparison of histogram methods.
+
+
+
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.46\textwidth]{fig4_filter_responses}
+\caption{Spatial filter response maps inside the FOV on STARE \texttt{im0081}. Sobel and Canny respond at vessel edges (producing hollow double-contours), whereas directional ridge filters---particularly Multi-Scale Gabor and MSLD---isolate continuous vascular centerlines.}
+\label{fig:filters}
+\end{figure*}
+
+\subsection{Histogram Processing}
+\subsubsection{Manual Global Histogram Equalization (GHE)}
+Implemented from scratch in NumPy over 8-bit levels $k \in \{0,\dots,255\}$ with histogram counts $h(k)$ and total pixel count $N$, the discrete PDF is $p(k)=h(k)/N$ and the CDF is $c(k)=\sum_{j=0}^{k} p(j)$. Using the exact non-zero minimum offset mapping of OpenCV \cite{gonzalez2018digital},
+\begin{equation}
+T_{\text{GHE}}(k) = \operatorname{round}\!\left(\frac{\sum_{j=0}^{k} h(j) - h(k_0)}{N - h(k_0)} \cdot 255\right), \quad k \ge k_0,
+\end{equation}
+where $k_0 = \min\{k : h(k) > 0\}$. Verified unmasked across all 12 images, our manual NumPy function yielded a maximum absolute pixel difference of exactly $0$ gray levels against \texttt{cv2.equalizeHist}. When applied to fundus images, counts $h(k)$ are restricted strictly to $M_{\text{fov}}$ so exterior black pixels do not distort the CDF.
+
+\subsubsection{Contrast Limited Adaptive Histogram Equalization (CLAHE)}
+CLAHE partitions the FOV-padded image into contextual tiles, clips local histogram bins at a threshold controlled by \texttt{clipLimit} (redistributing excess counts uniformly), and bilinearly interpolates neighboring tile mappings \cite{Zuiderveld1994Contrast}. We perform a full grid sweep over $\text{clipLimit}\in\{1,2,3,4,5,6\}$ and $\text{tileGridSize}\in\{4\times 4, 8\times 8, 16\times 16\}$, selecting parameters that maximize downstream Frangi AUC while bounding Immerk{\ae}r noise amplification.
+
+\subsubsection{Manual Histogram Matching (Specification)}
+Implemented from scratch in NumPy, let $s_k = C_{\text{src}}(k)$ and $G(z) = C_{\text{ref}}(z)$ be the empirical CDFs computed inside $M_{\text{fov}}$ of the source image and a healthy reference image, respectively. Each intensity $k$ is mapped to
+\begin{equation}
+z^*(k) = \arg\min_{z \in \{0,\dots,255\}} |G(z) - s_k|.
+\end{equation}
+Evaluated unmasked across all 12 images against \texttt{skimage.exposure.match\_histograms}, our implementation achieved $\text{MAE} = 0.000$ gray levels and Pearson $r = 1.000000$. Among healthy retinas, \texttt{im0163} achieved the highest composite reference score ($\text{CNR}=2.494$, $\text{SNR}_{\text{bg}}=21.03$, $P_{99}-P_1 = 66.0$) and was selected as the reference distribution.
+
+
+
+
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.41\textwidth]{fig5_binarization_postproc}
+\caption{Binarization and morphological cleaning on \texttt{im0001} (BDR with hard exudates). Bottom right shows Triangle cleaning: white pixels are retained vessels and red pixels are eliminated noise specks and compact exudate artifacts.}
+\label{fig:binarization}
+\end{figure*}
+
+\subsection{Spatial Filtering for Vessel Detection}
+All spatial detectors operate on the FOV-padded preprocessed image $I_{\text{pre}}$ and normalize their continuous response $R(x,y)$ into $[0,1]$ over $M_{\text{fov}}$.
+
+\subsubsection{Chaudhuri Matched Filter (MF)}
+Modeling the cross-sectional intensity profile of a blood vessel as an inverted Gaussian \cite{Chaudhuri1989Detection}, we construct 12 oriented kernels at $\theta_k = k\pi/12$ ($k=0,\dots,11$). With rotated coordinates $u = x\cos\theta + y\sin\theta$ and $v = -x\sin\theta + y\cos\theta$,
+\begin{equation}
+K_{\theta}(x,y) = -\exp\!\left(-\frac{u^2}{2\sigma^2}\right) - m_\theta, \quad |u|\le 3\sigma,\; |v|\le \frac{L}{2},
+\end{equation}
+where $\sigma=1.8$, $L=9$~px, and $m_\theta$ centers the active support to zero mean ($\sum K_\theta = 0$) before $\ell_2$ normalization. The vessel response is $R_{\text{MF}} = \max_\theta \max(0, I_{\text{pre}} * K_\theta)$.
+
+\subsubsection{Multi-Scale 2-D Gabor Filter Bank}
+Applied to the inverted intensity $I_{\text{inv}} = 255 - I_{\text{pre}}$ so dark vessels act as bright ridges \cite{soares2006retinal}, the zero-mean real even-symmetric Gabor kernel is
+\begin{equation}
+g_{\sigma,\theta}(x,y) = \exp\!\left(-\frac{u^2 + \gamma^2 v^2}{2\sigma^2}\right) \cos\!\left(\frac{2\pi u}{\lambda}\right) - m_{\sigma,\theta},
+\end{equation}
+with elongation $\gamma=0.5$, wavelength $\lambda=3.5\sigma$, 12 orientations, and three scales $\sigma\in\{1.5, 2.5, 3.5\}$ normalized by $\ell_1$ norm to preserve equal sensitivity across vessel calibers.
+
+\subsubsection{Frangi Multi-Scale Hessian Vesselness}
+For scale $\sigma\in\{1.0,1.5,\dots,4.0\}$, the $2\times 2$ Hessian matrix $\mathcal{H}_\sigma$ of Gaussian-smoothed $I_{\text{pre}}$ yields eigenvalues $|\lambda_1|\le |\lambda_2|$ \cite{Frangi1998Multiscale}. Detecting dark tubular ridges ($\lambda_2 > 0$, \texttt{black\_ridges=True}) with blobness ratio $\mathcal{R}_B = |\lambda_1|/|\lambda_2|$ and Frobenius norm $\mathcal{S} = \sqrt{\lambda_1^2 + \lambda_2^2}$,
+\begin{equation}
+\mathcal{V}_\sigma =
+\begin{cases}
+0, & \lambda_2 \le 0,\\[4pt]
+\exp\!\left(-\dfrac{\mathcal{R}_B^2}{2\beta^2}\right)\left(1 - \exp\!\left(-\dfrac{\mathcal{S}^2}{2c^2}\right)\right), & \lambda_2 > 0,
+\end{cases}
+\end{equation}
+with $\beta=0.5$ and multi-scale maximum $R_{\text{Frangi}} = \max_\sigma \mathcal{V}_\sigma$.
+
+\subsubsection{Edge-Based Detectors (Sobel / Canny Baseline)}
+We evaluate Sobel gradient magnitude $R_{\text{Sobel}} = \sqrt{G_x^2 + G_y^2}$ (following $\sigma=1.0$ Gaussian smoothing) alongside Canny binary edges to demonstrate the fundamental limitation of first-order isotropic edge detectors on tubular structures.
+
+\subsubsection{Multi-Scale Line Detector (MSLD)}
+Following Nguyen et al.\ \cite{Nguyen2013Effective}, on the inverted image $I_{\text{inv}} = 255 - I_{\text{pre}}$, let $N_W(x,y)$ be the mean intensity inside a square window $W\times W$ ($W=15$), and $L_\theta^{(l)}(x,y)$ be the mean intensity along a 1-pixel-wide line of length $l\in\{5,9,13,15\}$ at 12 orientations $\theta_k$. Each scale produces line contrast
+\begin{equation}
+S_l(x,y) = \max_{\theta_k} L_\theta^{(l)}(x,y) - N_W(x,y),
+\end{equation}
+standardized to zero mean and unit variance inside $M_{\text{fov}}$, and averaged with standardized $I_{\text{inv}}$:
+\begin{equation}
+R_{\text{MSLD}}(x,y) = \frac{1}{|\mathcal{L}|+1}\left(\tilde{I}_{\text{inv}}(x,y) + \sum_{l\in\mathcal{L}} \tilde{S}_l(x,y)\right).
+\end{equation}
+Because $S_l$ measures directional ridge prominence above local tissue while $\tilde{I}_{\text{inv}}$ retains interior thickness cues, MSLD strongly suppresses central vessel reflexes and bright exudates.
+
+
+
+\subsection{Binarization and Morphological Post-Processing}
+Thresholds are computed strictly inside $M_{\text{fov}}$ using four methods: \textbf{Global Otsu} \cite{otsu1979threshold} (maximizing inter-class variance $\sigma_B^2(t)$), \textbf{Isodata} \cite{Ridler1978Picture} (iterative mean midpoint $t_{k+1} = \frac{1}{2}(\mu_1(t_k)+\mu_2(t_k))$), \textbf{Triangle} \cite{Zack1977Automatic} (maximizing perpendicular distance from the histogram peak to the upper tail, suited to unimodal skewed vesselness maps), and \textbf{Hysteresis} (seeding above $t_{\text{high}} = t_{\text{Otsu}} + 0.03(1-t_{\text{Otsu}})$ and growing 8-connected branches above $t_{\text{low}} = \text{med} + 0.65(t_{\text{high}}-\text{med})$).
+Following binarization and strict masking by $M_{\text{fov}}$, morphological post-processing applies: (1) 8-connected small-component removal ($A < 80$~px) to prune isolated grain specks; (2) unit-radius disk closing and small interior hole filling ($A_{\text{hole}} \le 15$~px) to heal central-reflex longitudinal splits; and (3) compact non-elongated blob removal ($A < 400$~px, eccentricity $<0.80$, solidity $>0.65$) to suppress round micro-exudate and drusen clusters while leaving elongated vascular segments untouched.
+
+
+
+\subsection{Quantitative Validation Protocol}
+Inside $M_{\text{fov}}$ relative to primary observer \texttt{ah}, pixel counts $\text{TP}, \text{TN}, \text{FP}, \text{FN}$ yield Sensitivity ($\text{TP}/(\text{TP}+\text{FN})$), Specificity ($\text{TN}/(\text{TN}+\text{FP})$), Accuracy ($(\text{TP}+\text{TN})/N_{\text{fov}}$), Precision ($\text{TP}/(\text{TP}+\text{FP})$), Dice/F1 ($2\text{TP}/(2\text{TP}+\text{FP}+\text{FN})$), and Jaccard IoU ($\text{TP}/(\text{TP}+\text{FP}+\text{FN})$). Sweeping thresholds across continuous filter maps inside $M_{\text{fov}}$ yields exact ROC curves and AUC.
+
+\section{Experimental Results and Discussion}
+
+\subsection{Color Space and Preprocessing Evaluation}
+Fig.~\ref{fig:colorspaces} illustrates the nine channels on healthy image \texttt{im0081}, and Table~\ref{tab:channels} reports quantitative metrics across all 12 images inside $M_{\text{fov}}$. The green channel ($G$) achieves the highest $\text{CNR}=0.975\pm 0.279$ and $\text{FDR}=0.511\pm 0.275$ (more than $2.5\times$ higher than $L^*$ and nearly $12\times$ higher than $R$). Although $H$ exhibits a slightly higher raw AUC ($0.803$), its high variance ($\text{CNR}=0.636\pm 0.469$) reflects circular hue wraparound discontinuities around red ($0^\circ/360^\circ$), making $G$ far more reliable for linear spatial filtering. Channel $B$ exhibits severe noise ($\text{SNR}_{\text{bg}}=2.18$) and dark macular absorption.
+
+
+\begin{table}[t]
+\centering
+\caption{Quantitative Color Channel Analysis Inside FOV ($n=12$, Mean $\pm$ Std)}
+\label{tab:channels}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Ch.} & \textbf{Weber} & \textbf{CNR} & \textbf{FDR} & \textbf{SNR$_{\text{bg}}$} & \textbf{Raw AUC} \\
+\midrule
+$R$   & $0.040\pm0.034$ & $0.260\pm0.139$ & $0.043\pm0.040$ & $8.30\pm5.98$  & $0.587\pm0.034$ \\
+$\mathbf{G}$ & $\mathbf{0.201\pm0.033}$ & $\mathbf{0.975\pm0.279}$ & $\mathbf{0.511\pm0.275}$ & $4.60\pm1.11$  & $0.767\pm0.067$ \\
+$B$   & $0.202\pm0.207$ & $0.332\pm0.207$ & $0.075\pm0.074$ & $2.18\pm1.61$  & $0.598\pm0.066$ \\
+$H$   & $0.239\pm0.075$ & $0.636\pm0.469$ & $0.303\pm0.388$ & $3.61\pm2.52$  & $0.803\pm0.071$ \\
+$S$   & $0.038\pm0.036$ & $0.264\pm0.166$ & $0.047\pm0.049$ & $8.97\pm4.45$  & $0.583\pm0.049$ \\
+$V$   & $0.040\pm0.034$ & $0.261\pm0.138$ & $0.043\pm0.039$ & $8.31\pm5.97$  & $0.587\pm0.034$ \\
+$L^*$ & $0.099\pm0.028$ & $0.616\pm0.140$ & $0.199\pm0.075$ & $6.03\pm1.64$  & $0.680\pm0.042$ \\
+$a^*$ & $0.044\pm0.015$ & $0.759\pm0.298$ & $0.329\pm0.229$ & $17.19\pm5.18$ & $0.721\pm0.084$ \\
+$b^*$ & $0.022\pm0.013$ & $0.388\pm0.227$ & $0.099\pm0.096$ & $18.52\pm7.99$ & $0.614\pm0.067$ \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+Table~\ref{tab:preproc} summarizes Step~2 denoising and illumination correction. Under mixed Gaussian ($\sigma=8$) plus impulse corruption, the $3\times 3$ median filter achieves the highest PSNR ($36.80$~dB vs.\ $36.22$~dB Gaussian and $28.03$~dB bilateral, as bilateral's range kernel leaves isolated impulse spikes unsmoothed) while best preserving real vessel CNR ($0.948$ vs.\ $0.904$ Gaussian). In illumination correction (Fig.~\ref{fig:illum}), naive unmasked Gaussian subtraction creates a massive $29.47$-intensity rim halo, whereas normalized Gaussian convolution slashes rim bias to $2.56$ and FOV-padded large-median ($55\times 55$) subtraction achieves the lowest rim bias ($1.15$), lowest background variation ($\sigma_{\text{bg}}=6.73$), highest $\text{CNR}=1.882$, and boosts raw single-channel AUC from $0.761$ to $0.947$.
+
+\begin{table}[t]
+\centering
+\caption{Denoising and Illumination Correction Inside FOV ($n=12$)}
+\label{tab:preproc}
+\footnotesize
+\setlength{\tabcolsep}{3.2pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Denoiser} & \textbf{Noise $\hat{\sigma}_n$} & \textbf{CNR} & \textbf{Syn. PSNR (dB)} & \textbf{Syn. SSIM} \\
+\midrule
+None               & $0.901$ & $0.975$ & $26.28$ & $0.5797$ \\
+Gaussian ($5\times 5$) & $0.046$ & $0.904$ & $36.22$ & $\mathbf{0.8955}$ \\
+\textbf{Median ($3\times 3$)} & $0.439$ & $\mathbf{0.948}$ & $\mathbf{36.80}$ & $0.8908$ \\
+Bilateral ($d=5$)  & $0.312$ & $0.918$ & $28.03$ & $0.7793$ \\
+\midrule
+\textbf{Illum. Correction} & \textbf{$\sigma_{\text{bg}}$} & \textbf{Rim Bias} & \textbf{CNR} & \textbf{Raw AUC} \\
+\midrule
+Raw (No Correction)     & $24.81$ & $19.06$ & $0.948$ & $0.761$ \\
+Naive Gaussian (No Pad) & $14.42$ & $29.47$ & $1.183$ & $0.819$ \\
+Norm. Gaussian Sub.     & $9.73$  & $2.56$  & $1.734$ & $0.921$ \\
+Norm. Gaussian Div.     & $9.15$  & $2.55$  & $1.809$ & $0.924$ \\
+\textbf{Padded Median ($k=55$)} & $6.73$ & $\mathbf{1.15}$ & $\mathbf{1.882}$ & $\mathbf{0.947}$ \\
+Morph. Closing Sub.     & $\mathbf{6.39}$ & $2.00$  & $1.772$ & $0.942$ \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+
+\subsection{Histogram Processing and CLAHE Tuning}
+Fig.~\ref{fig:clahe_sweep} presents the 18-point CLAHE hyperparameter sweep over $\text{clipLimit}\in[1,6]$ and $\text{tileGridSize}\in\{4\times 4, 8\times 8, 16\times 16\}$. Increasing $\text{clipLimit}$ monotonically raises CNR ($2.05\to 2.39$ at $4\times 4$), yet simultaneously inflates background noise linearly ($\hat{\sigma}_n: 0.89\to 2.82$), causing downstream Frangi AUC to peak at $\text{clipLimit}=2.0$ and $4\times 4$ grid ($\text{AUC}=0.9263$, $\text{CNR}=2.200$) before degrading at higher clip limits.
+
+
+Fig.~\ref{fig:hist_comp} and Table~\ref{tab:hist} compare Base, GHE, CLAHE, and Histogram Matching. Because shade correction concentrates healthy retinal background into a narrow peak, GHE aggressively stretches background grain ($\hat{\sigma}_n$ leaps $18\times$ from $0.486$ to $8.661$), generating quantized PDF spikes and severe mottled blotches that collapse Frangi AUC from $0.9238$ to $0.8214$. In contrast, Histogram Matching closely aligns the dim \texttt{im0240} CDF to reference \texttt{im0163} with minimal noise ($\hat{\sigma}_n=0.581$, Frangi $\text{AUC}=0.9314$), while CLAHE ($2.0, 4\times 4$) maximizes information entropy ($6.10$~bits) and local vessel-to-background CNR ($2.200$) without global mottling; hence CLAHE is adopted for the primary pipeline and further validated in our ablation study.
+
+
+\begin{table}[t]
+\centering
+\caption{Quantitative Histogram Processing Comparison ($n=12$, Inside FOV)}
+\label{tab:hist}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Method} & \textbf{CNR} & \textbf{FDR} & \textbf{Noise $\hat{\sigma}_n$} & \textbf{Entropy} & \textbf{Frangi AUC} \\
+\midrule
+Step 2 Base         & $1.882$ & $1.826$ & $\mathbf{0.486}$ & $4.66$ bits & $0.9238$ \\
+Manual GHE (FOV)    & $\mathbf{2.272}$ & $\mathbf{2.604}$ & $8.661$ & $4.56$ bits & $0.8214$ \\
+\textbf{CLAHE (2.0, 4$\times$4)} & $2.200$ & $2.501$ & $1.292$ & $\mathbf{6.10}$ bits & $0.9263$ \\
+HistMatch (\texttt{im0163}) & $1.983$ & $2.012$ & $0.581$ & $4.52$ bits & $\mathbf{0.9314}$ \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+
+\begin{table*}[t]
+\centering
+\caption{Per-Image Quantitative Performance of Final Pipeline (CLAHE + MSLD + Triangle + Cleaning, Inside FOV)}
+\label{tab:per_image}
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llrrrrrrrrrrr}
+\toprule
+\textbf{Image} & \textbf{Group} & \textbf{TP} & \textbf{TN} & \textbf{FP} & \textbf{FN} & \textbf{Sens.} & \textbf{Spec.} & \textbf{Acc.} & \textbf{Prec.} & \textbf{Dice} & \textbf{IoU} & \textbf{AUC} \\
+\midrule
+\texttt{im0081} & Healthy      & 27,570 & 260,231 &  9,011 &  3,205 & 0.896 & 0.967 & 0.959 & 0.754 & 0.819 & 0.693 & 0.9803 \\
+\texttt{im0162} & Healthy      & 25,992 & 258,717 & 11,025 &  3,821 & 0.872 & 0.959 & 0.950 & 0.702 & 0.778 & 0.636 & 0.9793 \\
+\texttt{im0163} & Healthy      & 30,343 & 256,459 & 12,202 &  1,990 & 0.938 & 0.955 & 0.953 & 0.713 & 0.810 & 0.681 & 0.9857 \\
+\texttt{im0235} & Healthy      & 31,885 & 250,096 & 11,407 &  4,686 & 0.872 & 0.956 & 0.946 & 0.737 & 0.798 & 0.665 & 0.9671 \\
+\texttt{im0240} & Healthy      & 28,020 & 252,090 &  4,811 & 14,776 & 0.655 & 0.981 & 0.935 & 0.853 & 0.741 & 0.589 & 0.9504 \\
+\texttt{im0255} & Healthy      & 31,540 & 254,416 &  7,330 &  5,728 & 0.846 & 0.972 & 0.956 & 0.811 & 0.828 & 0.707 & 0.9767 \\
+\midrule
+\texttt{im0001} & Pathological & 23,100 & 256,591 & 11,841 &  9,731 & 0.704 & 0.956 & 0.928 & 0.661 & 0.682 & 0.517 & 0.9369 \\
+\texttt{im0002} & Pathological & 19,150 & 257,148 & 18,971 &  8,796 & 0.685 & 0.931 & 0.909 & 0.502 & 0.580 & 0.408 & 0.9270 \\
+\texttt{im0003} & Pathological & 16,502 & 275,283 &  7,818 &  8,395 & 0.663 & 0.972 & 0.947 & 0.679 & 0.671 & 0.504 & 0.9484 \\
+\texttt{im0005} & Pathological & 31,144 & 248,779 & 16,630 &  6,761 & 0.822 & 0.937 & 0.923 & 0.652 & 0.727 & 0.571 & 0.9420 \\
+\texttt{im0044} & Pathological & 24,866 & 286,836 & 13,949 &  4,471 & 0.848 & 0.954 & 0.944 & 0.641 & 0.730 & 0.574 & 0.9604 \\
+\texttt{im0139} & Pathological & 25,708 & 262,657 &  9,976 &  7,789 & 0.767 & 0.963 & 0.942 & 0.720 & 0.743 & 0.591 & 0.9617 \\
+\midrule
+\textbf{Mean $\pm$ Std} & \textbf{All ($n=12$)} & --- & --- & --- & --- & \textbf{0.797$\pm$0.099} & \textbf{0.959$\pm$0.014} & \textbf{0.941$\pm$0.015} & \textbf{0.702$\pm$0.089} & \textbf{0.742$\pm$0.073} & \textbf{0.595$\pm$0.089} & \textbf{0.9596$\pm$0.0189} \\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+\begin{table*}[t]
+\centering
+\caption{Mean $\pm$ Std Comparison Across Spatial Methods and Human Observer 2 (\texttt{vk}) Inside FOV ($n=12$)}
+\label{tab:methods}
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lccccccc}
+\toprule
+\textbf{Method} & \textbf{Sensitivity} & \textbf{Specificity} & \textbf{Accuracy} & \textbf{Precision} & \textbf{Dice / F1} & \textbf{IoU} & \textbf{ROC AUC} \\
+\midrule
+Matched Filter (Otsu)         & $0.657\pm0.086$ & $0.974\pm0.022$ & $0.938\pm0.020$ & $0.766\pm0.156$ & $0.697\pm0.091$ & $0.542\pm0.102$ & $0.9441\pm0.0238$ \\
+Matched Filter (Hysteresis)   & $0.748\pm0.083$ & $0.958\pm0.027$ & $0.934\pm0.024$ & $0.696\pm0.151$ & $0.711\pm0.099$ & $0.560\pm0.113$ & $0.9441\pm0.0238$ \\
+Gabor Filter Bank (Otsu)      & $0.725\pm0.083$ & $0.957\pm0.025$ & $0.931\pm0.022$ & $0.687\pm0.151$ & $0.695\pm0.094$ & $0.540\pm0.108$ & $0.9579\pm0.0203$ \\
+Frangi Vesselness (Otsu)      & $0.224\pm0.112$ & $\mathbf{0.998\pm0.002}$ & $0.914\pm0.015$ & $\mathbf{0.884\pm0.156}$ & $0.348\pm0.155$ & $0.220\pm0.110$ & $0.9269\pm0.0303$ \\
+Frangi Vesselness (Triangle)  & $0.656\pm0.185$ & $0.977\pm0.014$ & $\mathbf{0.943\pm0.018}$ & $0.784\pm0.107$ & $0.696\pm0.151$ & $0.551\pm0.158$ & $0.9269\pm0.0303$ \\
+Sobel Edge Baseline (Otsu)    & $0.523\pm0.094$ & $0.899\pm0.023$ & $0.858\pm0.022$ & $0.392\pm0.102$ & $0.444\pm0.093$ & $0.289\pm0.075$ & $0.7446\pm0.0436$ \\
+Multi-Scale Line (Otsu)       & $0.777\pm0.087$ & $0.959\pm0.032$ & $0.938\pm0.027$ & $0.717\pm0.158$ & $0.732\pm0.097$ & $0.586\pm0.115$ & $\mathbf{0.9596\pm0.0189}$ \\
+\textbf{Multi-Scale Line (Triangle, Final)} & $\mathbf{0.797\pm0.099}$ & $0.959\pm0.014$ & $0.941\pm0.015$ & $0.702\pm0.089$ & $\mathbf{0.742\pm0.073}$ & $\mathbf{0.595\pm0.089}$ & $\mathbf{0.9596\pm0.0189}$ \\
+\midrule
+Human Observer 2 (\texttt{vk} vs.\ \texttt{ah}) & $0.894\pm0.118$ & $0.934\pm0.029$ & $0.931\pm0.017$ & $0.644\pm0.083$ & $0.738\pm0.038$ & $0.586\pm0.048$ & --- \\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.46\textwidth]{fig6_roc_curves}
+\caption{ROC analysis strictly inside the FOV. Left: per-image ROC curves of the final MSLD pipeline (solid blue: healthy; dashed red: pathological). Right: mean ROC comparison across all five spatial filters with $\pm 1$~std shading on MSLD and human observer \texttt{vk}'s operating point ($\bigstar$).}
+\label{fig:roc}
+\end{figure*}
+
+\subsection{Spatial Filtering and Binarization Comparison}
+Fig.~\ref{fig:filters} visualizes all five spatial response maps on \texttt{im0081}. Sobel gradient magnitude and Canny edges clearly expose why plain edge detectors are ill-suited to vessel segmentation: they produce hollow double-rail boundaries around thick vessels and react strongly to choroidal background texture and the optic disc margin ($\text{AUC}=0.7446$). Conversely, oriented vesselness detectors yield solid ridge peaks along vessel centerlines, with Multi-Scale Line Detector ($\text{MSLD}$, $\text{AUC}=0.9596$, response $\text{CNR}=2.341$) and Gabor filter bank ($\text{AUC}=0.9579$, response $\text{CNR}=2.180$) outperforming single-scale Chaudhuri matched filtering ($\text{AUC}=0.9441$) and Frangi Hessian vesselness ($\text{AUC}=0.9269$, which attenuates bifurcations where $\lambda_1 \approx \lambda_2$).
+
+
+Table~\ref{tab:thresh_clean} and Fig.~\ref{fig:binarization} examine thresholding and morphological post-processing on MSLD. Because vessel pixels form a minority tail above a tight background distribution, Triangle thresholding achieves the highest overall $\text{Dice}=0.742\pm 0.073$ and tightest specificity variance ($\text{Spec}=0.959\pm 0.014$ vs.\ $\pm 0.032$ for Otsu). Most strikingly, on drusen-heavy \texttt{im0003}, Otsu's variance splitting over-triggers on drusen clusters ($\text{Spec}=0.873$, $\text{Dice}=0.534$), whereas Triangle locks onto the true vessel tail ($\text{Spec}=0.972$, $\text{Dice}=0.671$). Similarly, Table~\ref{tab:methods} shows that on sparse skewed Frangi maps, Otsu collapses ($\text{Sens}=0.224$, $\text{Dice}=0.348$) while Triangle recovers $\text{Sens}=0.656$, $\text{Dice}=0.696$. Morphological cleaning reduces average false positives by $12.9\%$ (from $12,919$ to $11,248$~px/image) while raising Precision from $0.676$ to $0.702$ and Dice from $0.733$ to $0.742$ (Fig.~\ref{fig:binarization}, bottom right).
+
+\begin{table}[t]
+\centering
+\caption{Thresholding and Morphological Cleaning Ablation on MSLD ($n=12$)}
+\label{tab:thresh_clean}
+\footnotesize
+\setlength{\tabcolsep}{3.2pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lccccc}
+\toprule
+\textbf{Threshold (Cleaned)} & \textbf{Sens.} & \textbf{Spec.} & \textbf{Prec.} & \textbf{Dice} & \textbf{IoU} \\
+\midrule
+Otsu                & $0.777$ & $\mathbf{0.959}$ & $\mathbf{0.717}$ & $0.732$ & $0.586$ \\
+Isodata             & $0.784$ & $0.956$ & $0.709$ & $0.730$ & $0.583$ \\
+\textbf{Triangle}   & $0.797$ & $\mathbf{0.959}$ & $0.702$ & $\mathbf{0.742}$ & $\mathbf{0.595}$ \\
+Hysteresis          & $\mathbf{0.848}$ & $0.939$ & $0.644$ & $0.721$ & $0.572$ \\
+\midrule
+\textbf{Cleaning Stage (Tri.)} & \textbf{FP (px)} & \textbf{FN (px)} & \textbf{Prec.} & \textbf{Dice} & \textbf{IoU} \\
+\midrule
+Raw Triangle        & $12,919$ & $\mathbf{6,225}$ & $0.676$ & $0.733$ & $0.584$ \\
++ Small CC ($<80$)  & $11,310$ & $6,713$ & $0.701$ & $0.741$ & $0.593$ \\
++ Closing \& HoleFill & $11,446$ & $6,677$ & $0.699$ & $0.740$ & $0.592$ \\
+\textbf{+ Compact Blob Filter} & $\mathbf{11,248}$ & $6,679$ & $\mathbf{0.702}$ & $\mathbf{0.742}$ & $\mathbf{0.595}$ \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+
+\subsection{Full Quantitative Validation, ROC Curves, and Ablations}
+Tables~\ref{tab:per_image} and \ref{tab:methods} report per-image results of the final pipeline and cross-method summaries inside $M_{\text{fov}}$, while Fig.~\ref{fig:roc} displays per-image and mean ROC curves alongside second observer \texttt{vk}. Our final classical pipeline attains $\text{Sensitivity}=0.797\pm 0.099$, $\text{Specificity}=0.959\pm 0.014$, $\text{Accuracy}=0.941\pm 0.015$, $\text{Precision}=0.702\pm 0.089$, $\text{Dice}=0.742\pm 0.073$, $\text{IoU}=0.595\pm 0.089$, and $\text{AUC}=0.9596\pm 0.0189$.
+
+
+
+
+
+\begin{table}[t]
+\centering
+\caption{Healthy ($n=6$) vs.\ Pathological ($n=6$) Group Breakdown}
+\label{tab:groups}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{llcccc}
+\toprule
+\textbf{Method} & \textbf{Group} & \textbf{Sens.} & \textbf{Spec.} & \textbf{Dice} & \textbf{AUC} \\
+\midrule
+Matched (Otsu)    & Healthy & $0.656$ & $0.988$ & $0.747$ & $0.9570$ \\
+Matched (Otsu)    & Pathol. & $0.658$ & $0.959$ & $0.648$ & $0.9313$ \\
+Gabor (Otsu)      & Healthy & $0.730$ & $0.978$ & $0.766$ & $0.9726$ \\
+Gabor (Otsu)      & Pathol. & $0.720$ & $0.936$ & $0.625$ & $0.9431$ \\
+Frangi (Tri.)     & Healthy & $0.737$ & $0.982$ & $0.780$ & $0.9413$ \\
+Frangi (Tri.)     & Pathol. & $0.575$ & $0.972$ & $0.613$ & $0.9126$ \\
+Sobel (Otsu)      & Healthy & $0.573$ & $0.914$ & $0.510$ & $0.7682$ \\
+Sobel (Otsu)      & Pathol. & $0.474$ & $0.884$ & $0.377$ & $0.7210$ \\
+\textbf{MSLD (Tri.)} & \textbf{Healthy} & $\mathbf{0.847}$ & $\mathbf{0.965}$ & $\mathbf{0.796}$ & $\mathbf{0.9732}$ \\
+\textbf{MSLD (Tri.)} & \textbf{Pathol.} & $\mathbf{0.748}$ & $\mathbf{0.952}$ & $\mathbf{0.689}$ & $\mathbf{0.9461}$ \\
+\midrule
+Observer \texttt{vk} & Healthy & $0.965$ & $0.920$ & $0.750$ & --- \\
+Observer \texttt{vk} & Pathol. & $0.822$ & $0.949$ & $0.726$ & --- \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+
+\begin{table}[t]
+\centering
+\caption{Preprocessing Ablation on Final MSLD Pipeline ($n=12$)}
+\label{tab:ablation}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Preprocessing} & \textbf{AUC} & \textbf{Sens.} & \textbf{Spec.} & \textbf{Dice} \\
+\midrule
+None (Raw Green)          & $0.9577$ & $0.760$ & $0.892\pm0.275$ & $0.698\pm0.182$ \\
+Denoise + IllumCorr (Base)& $0.9568$ & $0.761$ & $0.890\pm0.274$ & $0.692\pm0.178$ \\
+Base + Manual GHE (FOV)   & $0.9325$ & $0.345$ & $\mathbf{0.983\pm0.018}$ & $0.420\pm0.197$ \\
+\textbf{Base + CLAHE (2.0, 4$\times$4)} & $\mathbf{0.9596}$ & $\mathbf{0.797}$ & $0.959\pm0.014$ & $0.742\pm0.073$ \\
+Base + HistMatch (\texttt{im0163}) & $0.9586$ & $0.781$ & $0.963\pm0.010$ & $\mathbf{0.743\pm0.065}$ \\
+\bottomrule
+\end{tabular}}
+\end{table}
+
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.36\textwidth]{fig7_failure_cases}
+\caption{Best case (\texttt{im0255}) versus three worst failure cases (\texttt{im0002}, \texttt{im0003}, \texttt{im0001}). Error maps encode TP in green, FP in red, and FN in blue. Failure modes highlight inter-lesion dark crevices between CNV/drusen/exudates (red FPs) and thick-vessel window saturation combined with peripheral vignetting (blue FNs).}
+\label{fig:failures}
+\end{figure*}
+
+\subsubsection{Healthy vs.\ Pathological Stratification}
+Table~\ref{tab:groups} demonstrates consistent performance degradation in diseased retinas across every detector. For MSLD, healthy retinas reach $\text{AUC}=0.9732$, $\text{Sens}=0.847$, $\text{Spec}=0.965$, and $\text{Dice}=0.796\pm 0.032$, whereas pathological retinas drop to $\text{AUC}=0.9461$, $\text{Sens}=0.748$, $\text{Spec}=0.952$, and $\text{Dice}=0.689\pm 0.061$. Even human inter-observer sensitivity (\texttt{vk} vs.\ \texttt{ah}) decreases from $0.965\pm 0.014$ (healthy) to $0.822\pm 0.135$ (pathological), confirming that severe retinal lesions introduce genuine structural ambiguity.
+
+\subsubsection{Preprocessing Ablation}
+Table~\ref{tab:ablation} isolates the impact of preprocessing on the final MSLD pipeline. Omitting histogram normalization (\texttt{None} or \texttt{Base}) suffers severe variance ($\text{Spec}=0.892\pm 0.275$) because Triangle thresholding becomes unstable on unnormalized dynamic ranges. Adding FOV-masked GHE severely degrades Sensitivity ($0.345\pm 0.239$) and Dice ($0.420$) due to background noise inflation. Both CLAHE ($\text{AUC}=0.9596$, $\text{Sens}=0.797$) and Histogram Matching ($\text{AUC}=0.9586$, $\text{Dice}=0.743$) stabilize specificity ($\ge 0.959$) and maximize segmentation performance.
+
+\subsubsection{Comparison with Observer \texttt{vk} and Literature}
+Against primary observer \texttt{ah}, secondary human grader \texttt{vk} marks substantially more distal capillaries, achieving $\text{Sens}=0.894$ but lower $\text{Spec}=0.934$ and $\text{Prec}=0.644$, yielding $\text{Dice}=0.738$. Our MSLD pipeline matches this inter-observer Dice ($0.742$) with higher Precision ($0.702$) and Specificity ($0.959$), though lower Sensitivity ($0.797$ vs.\ $0.894$) on faint sub-pixel capillaries. Compared with classical STARE benchmarks---Chaudhuri et al.\ \cite{Chaudhuri1989Detection} and Hoover et al.\ \cite{Hoover2000Locating} ($\text{Sens}\approx 0.68\text{--}0.75$, $\text{Spec}\approx 0.95\text{--}0.96$, $\text{AUC}\approx 0.76\text{--}0.92$), Soares et al.\ \cite{soares2006retinal} ($\text{AUC}\approx 0.9614$ with supervised Gabor GMMs), and Nguyen et al.\ \cite{Nguyen2013Effective} ($\text{Acc}\approx 0.932$, $\text{AUC}\approx 0.94\text{--}0.96$)---our strictly unsupervised pipeline matches state-of-the-art classical ROC-AUC ($0.9596$) and specificity ($0.959$). Our honest limitation is the gap on severe macular pathology ($\text{Dice}=0.580\text{--}0.682$ on \texttt{im0002}, \texttt{im0003}, \texttt{im0001}) and dim low-contrast capillaries ($\text{Sens}=0.655$ on \texttt{im0240}).
+
+
+
+\section{Failure-Case Analysis}
+
+Fig.~\ref{fig:failures} compares the best case (\texttt{im0255}, $\text{Dice}=0.828$) against the three worst cases (\texttt{im0002}, \texttt{im0003}, \texttt{im0001}) via TP (green), FP (red), and FN (blue) error maps, revealing three failure modes: (1) \textbf{Inter-Lesion Crevices (\texttt{im0002}, \texttt{im0003}, \texttt{im0001}):} In \texttt{im0002} ($\text{Dice}=0.580$, $\text{FP}=18,971$, $\text{Prec}=0.502$), dark tissue gaps trapped between bright CNV rings, confluent drusen (\texttt{im0003}), or hard exudates (\texttt{im0001}) elevate the $15\times 15$ window mean $N_W$, producing connected red FP webs that survive small-area and blob filters. (2) \textbf{Thick-Arcade Window Saturation (\texttt{im0001}):} In \texttt{im0001} ($\text{Dice}=0.682$, $\text{FN}=9,731$), major temporal trunks wider than $W=15$~px (with peripheral shading and central arterial light reflexes) cause $N_W$ to fall inside the lumen, reducing $S_l = \max_\theta L_\theta - N_W$ (blue FN trunks). (3) \textbf{Low-Contrast Distal Capillaries \& FOV Notches:} Dim temporal illumination in \texttt{im0002} and \texttt{im0240} ($\text{Sens}=0.655$) leaves faint distal tips below threshold (blue FNs), while STARE's corner aperture notch induces minor rim FP triangles in \texttt{im0003}.
+
+\textbf{Suggested Classical Improvements:} (i) Incorporate a lesion/exudate suppression mask using bright yellow-channel thresholding or red-channel morphological reconstruction prior to $N_W$ computation so bright exudates cannot inflate local background estimates; (ii) expand the MSLD window scale ($W\in\{15, 25\}$) or fuse MSLD with multi-scale Gabor responses to capture thick primary arcades; and (iii) apply vessel-tree graph connectivity or matched-filter hysteresis specifically seeded from high-confidence trunks to recover faint distal branches without elevating lesion false positives.
+
+\section{Conclusion and Future Work}
+We presented an end-to-end classical retinal vessel segmentation pipeline evaluated strictly inside automatically eroded STARE FOV masks. Empirical ablations confirmed green-channel selection ($\text{CNR}=0.975$), $3\times 3$ median denoising ($36.80$~dB), FOV-padded $55\times 55$ median shade correction ($\text{Rim Bias}=1.15$), tuned CLAHE ($2.0, 4\times 4$), Nguyen MSLD ($\text{AUC}=0.9596$), Triangle thresholding, and morphological cleaning. Across 12 healthy and pathological retinas, the pipeline achieved $\text{Sens}=0.797$, $\text{Spec}=0.959$, $\text{Acc}=0.941$, and $\text{Dice}=0.742$, matching human inter-observer agreement ($\text{Dice}=0.738$). Future work will mask hyper-reflective lesions before window averaging and apply vessel-graph pruning to eliminate inter-exudate false positives.
+
+\let\OLDthebibliography\thebibliography
+\renewcommand\thebibliography[1]{\OLDthebibliography{#1}\setlength{\parskip}{0pt}\setlength{\itemsep}{0pt}}
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}
+
+

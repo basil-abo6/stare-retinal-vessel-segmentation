@@ -1,0 +1,17 @@
+# Python & Jupyter
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+
+# Microsoft Office temporary lock files
+~$*
+
+# LaTeX intermediate build artifacts (keep main.pdf, main.tex, refs.bib, overleaf_stare_report.zip)
+report/*.aux
+report/*.bbl
+report/*.blg
+report/*.log
+report/*.out
+report/*.toc
+report/*.synctex.gz
+report/figures/
