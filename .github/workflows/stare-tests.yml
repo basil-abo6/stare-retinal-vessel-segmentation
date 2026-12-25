@@ -1,9 +1,9 @@
 name: STARE utility tests
 on:
   push:
-    paths: ['tools/vessel-eval/**', 'src/**', 'tests/**', 'requirements.txt', '.github/workflows/stare-tests.yml']
+    paths: ['experiments/holdout/**', 'tools/vessel-eval/**', 'src/**', 'tests/**', 'requirements.txt', '.github/workflows/stare-tests.yml']
   pull_request:
-    paths: ['tools/vessel-eval/**', 'src/**', 'tests/**', 'requirements.txt', '.github/workflows/stare-tests.yml']
+    paths: ['experiments/holdout/**', 'tools/vessel-eval/**', 'src/**', 'tests/**', 'requirements.txt', '.github/workflows/stare-tests.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -20,7 +20,7 @@ jobs:
           python-version: '3.12'
           cache: pip
       - name: Install utility dependencies
-        run: python -m pip install "numpy>=2.0" "scipy>=1.11" "scikit-learn>=1.5" "opencv-python-headless>=4.9" "pillow>=10.0"
+        run: python -m pip install "numpy>=2.0" "scipy>=1.11" "scikit-learn>=1.5" "opencv-python-headless>=4.9" "pillow>=10.0" "matplotlib>=3.8" "pandas>=2.2" "scikit-image>=0.24"
       - name: Install evaluation tool
         run: python -m pip install ./tools/vessel-eval
       - name: Check the installed command and library
@@ -29,3 +29,5 @@ jobs:
           python -m unittest discover -s tools/vessel-eval/tests -v
       - name: Run synthetic tests
         run: python -m unittest discover -s tests -v
+      - name: Validate holdout split and tuning rules
+        run: python experiments/holdout/test_protocol.py
