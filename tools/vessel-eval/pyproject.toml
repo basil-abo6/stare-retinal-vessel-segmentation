@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "stare-vessel-eval"
+version = "0.1.0"
+description = "Evaluate binary vessel segmentations inside an explicit field of view"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24", "Pillow>=10"]
+keywords = ["segmentation", "evaluation", "retina", "STARE"]
+
+[project.scripts]
+vessel-eval = "vessel_eval.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
